@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>KisanMitra - AI Farming Assistant</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #1a1a1a;
+      color: #fff;
+      margin: 0;
+      padding: 0;
+    }
+    #chatContainer {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    #chatMessages {
+      flex: 1;
+      padding: 1rem;
+      overflow-y: auto;
+      background: #222;
+    }
+    .message {
+      margin: 0.5rem 0;
+      padding: 0.7rem 1rem;
+      border-radius: 8px;
+      line-height: 1.4;
+      max-width: 80%;
+    }
+    .user-message {
+      background: #2d7dd2;
+      align-self: flex-end;
+    }
+    .bot-message {
+      background: #444;
+      align-self: flex-start;
+    }
+    #chatInputArea {
+      display: flex;
+      padding: 0.5rem;
+      background: #111;
+      border-top: 1px solid #333;
+    }
+    #messageInput {
+      flex: 1;
+      padding: 0.5rem;
+      border: none;
+      border-radius: 5px;
+    }
+    button {
+      margin-left: 0.3rem;
+      padding: 0.5rem 0.7rem;
+      border: none;
+      border-radius: 5px;
+      background: #2d7dd2;
+      color: #fff;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #1b5fa7;
+    }
+    #status {
+      padding: 0.5rem;
+      text-align: center;
+      font-size: 0.9rem;
+    }
+    .status.info { color: #2d7dd2; }
+    .status.warning { color: #ffcc00; }
+    .status.error { color: #ff4d4d; }
+
+    .tts-controls {
+      margin-top: 0.4rem;
+    }
+    .tts-controls button {
+      margin-right: 0.4rem;
+      padding: 0.3rem 0.6rem;
+      font-size: 0.8rem;
+    }
+
+    .image-preview {
+      max-width: 100%;
+      margin-top: 0.5rem;
+      border: 2px solid #555;
+      border-radius: 8px;
+    }
+
+    /* Camera modal */
+    #cameraModal {
+      display: none;
+      position: fixed;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      background: rgba(0,0,0,0.9);
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+    }
+    #cameraModal video {
+      max-width: 90%;
+      max-height: 70%;
+      border: 2px solid #fff;
+      border-radius: 8px;
+    }
+    #cameraModal button {
+      margin-top: 1rem;
+    }
+    /* Language bar */
+    #languageBar {
+      padding: 0.5rem;
+      background: #111;
+      border-bottom: 1px solid #333;
+      text-align: center;
+    }
+    #languageSelect {
+      padding: 0.3rem;
+      border-radius: 5px;
+    }
+  </style>
+</head>
+<body>
+  <div id="chatContainer">
+
+    <!-- Language selection -->
+    <div id="languageBar">
+      <label for="languageSelect">🌐 Language:</label>
+      <select id="languageSelect">
+        <option value="en-US">English</option>
+        <option value="hi-IN">Hindi</option>
+        <option value="kn-IN">Kannada</option>
+        <option value="te-IN">Telugu</option>
+      </select>
+    </div>
+
+    <div id="chatMessages"></div>
+    <div id="status"></div>
+    <div id="imagePreview"></div>
+
+    <div id="chatInputArea">
+      <input id="messageInput" type="text" placeholder="Type your question...">
+      <button id="sendBtn">📩</button>
+      <button id="voiceBtn" title="Voice Input">🎤</button>
+      <button id="cameraBtn" title="Open Camera">📷</button>
+      <button id="uploadBtn" title="Upload Image">📂</button>
+      <input type="file" id="imageInput" accept="image/*" style="display:none">
+    </div>
+  </div>
+
+  <!-- Camera Modal -->
+  <div id="cameraModal">
+    <video id="cameraVideo" autoplay></video>
+    <canvas id="cameraCanvas" style="display:none"></canvas>
+    <button id="captureBtn">📸 Capture</button>
+    <button id="closeBtn">❌ Close</button>
+  </div>
+
+  <script>
+    // === GLOBAL STATE ===
+    let conversationHistory = [];
+    let currentUtterance = null;
+    let recognition = null;
+    let isRecording = false;
+    let cameraStream = null;
+    let lastImageData = null;
+
+    // 🔑 Replace with your valid Gemini API key
+    const GEMINI_API_KEY = "AIzaSyDpqP2unQKqfFzGZjwhc7hlVAPhFlZkdnE";
+    const GEMINI_MODEL = "gemini-1.5-flash";
+
+    // === INIT ===
+    function init() {
+      if ("webkitSpeechRecognition" in window) {
+        recognition = new webkitSpeechRecognition();
+        recognition.continuous = false;
+        recognition.interimResults = false;
+
+        recognition.onresult = (event) => {
+          const transcript = event.results[0][0].transcript;
+          addMessage(transcript, "user");
+          conversationHistory.push({ type: "user_message", content: transcript, timestamp: new Date() });
+          processUserMessage(transcript, lastImageData);
+          lastImageData = null;
+          document.getElementById("imagePreview").innerHTML = "";
+        };
+
+        recognition.onend = () => {
+          isRecording = false;
+          updateVoiceButton();
+          showStatus("", "");
+        };
+      }
+    }
+
+    // === UI HELPERS ===
+    function updateVoiceButton() {
+      const btn = document.getElementById("voiceBtn");
+      if (!btn) return;
+      if (isRecording) {
+        btn.textContent = "⏹️";
+        btn.title = "Stop Recording";
+      } else {
+        btn.textContent = "🎤";
+        btn.title = "Voice Input";
+      }
+    }
+
+    function markdownToHtml(text) {
+      let html = text
+        .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
+        .replace(/\*(.*?)\*/g, "<em>$1</em>");
+      if (html.includes("1.") || html.includes("* ")) {
+        html = html.replace(/\n\d+\.\s(.*?)(?=\n|$)/g, "<li>$1</li>");
+        html = html.replace(/\n\* (.*?)(?=\n|$)/g, "<li>$1</li>");
+        html = html.replace(/(<li>.*<\/li>)/gs, "<ul>$1</ul>");
+      }
+      return html;
+    }
+
+    function addMessage(content, sender) {
+      const messagesContainer = document.getElementById("chatMessages");
+      const messageDiv = document.createElement("div");
+      messageDiv.className = `message ${sender}-message`;
+
+      if (sender === "bot") {
+        const id = "msg_" + Date.now();
+        const cleanHtml = markdownToHtml(content);
+        messageDiv.innerHTML = `
+          <strong>🌱 KisanMitra:</strong>
+          <div id="${id}" class="bot-text">${cleanHtml}</div>
+          <div class="tts-controls">
+            <button onclick="speakTextById('${id}')">🔊 Speak</button>
+            <button onclick="stopSpeaking()">⏹️ Stop</button>
+          </div>
+        `;
+      } else {
+        messageDiv.innerHTML = `<strong>👨‍🌾 You:</strong> ${content}`;
+      }
+
+      messagesContainer.appendChild(messageDiv);
+      messagesContainer.scrollTop = messagesContainer.scrollHeight;
+    }
+
+    function showStatus(message, type) {
+      const status = document.getElementById("status");
+      if (message) {
+        status.innerHTML = `<div class="status ${type}">${message}</div>`;
+      } else {
+        status.innerHTML = "";
+      }
+    }
+
+    // === CHAT ===
+    async function processUserMessage(message, imageData = null) {
+      showStatus("Processing your query...", "info");
+      try {
+        const response = await generateAIResponse(message, imageData);
+        addMessage(response, "bot");
+      } catch (err) {
+        console.error("AI error:", err);
+        addMessage("⚠️ Sorry, I couldn’t process that. Please try again.", "bot");
+      }
+      showStatus("", "");
+    }
+
+    async function generateAIResponse(userMessage, imageData = null) {
+      let parts = [{ text: userMessage }];
+      if (imageData) {
+        parts.push({
+          inlineData: {
+            mimeType: "image/jpeg",
+            data: imageData.split(",")[1]
+          }
+        });
+      }
+
+      const body = {
+        contents: [{ parts }],
+        generationConfig: { temperature: 0.7, topK: 40, topP: 0.9, maxOutputTokens: 512 }
+      };
+
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`;
+
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+
+      const data = await response.json();
+      console.log("AI Raw Response:", data);
+
+      if (data?.candidates?.length > 0) {
+        return data.candidates[0].content?.parts?.map(p => p.text).join(" ") || "⚠️ Empty AI response.";
+      }
+      return "⚠️ No candidates returned.";
+    }
+
+    // === SPEECH ===
+    function cleanTextForSpeech(text) {
+      return text.replace(/\*\*/g, "").replace(/\*/g, "").replace(/[_#>-]/g, "").replace(/\s+/g, " ").trim();
+    }
+
+    function speakTextById(id) {
+      stopSpeaking();
+      const element = document.getElementById(id);
+      if (!element) return;
+      const raw = element.innerText || element.textContent;
+      const clean = cleanTextForSpeech(raw);
+
+      const selectedLang = document.getElementById("languageSelect").value;
+      currentUtterance = new SpeechSynthesisUtterance(clean);
+      currentUtterance.lang = selectedLang;
+      speechSynthesis.speak(currentUtterance);
+    }
+
+    function stopSpeaking() {
+      if (speechSynthesis.speaking) {
+        speechSynthesis.cancel();
+        currentUtterance = null;
+      }
+    }
+
+    // === IMAGE UPLOAD ===
+    function handleImageUpload() {
+      const file = document.getElementById("imageInput").files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = document.createElement("img");
+        img.src = e.target.result;
+        img.className = "image-preview";
+        const preview = document.getElementById("imagePreview");
+        preview.innerHTML = "";
+        preview.appendChild(img);
+
+        // Save image for next query
+        lastImageData = e.target.result;
+        showStatus("✅ Image ready. Now ask a question.", "info");
+      };
+      reader.readAsDataURL(file);
+    }
+
+    // === CAMERA ===
+    async function openCamera() {
+      try {
+        cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+        const video = document.getElementById("cameraVideo");
+        video.srcObject = cameraStream;
+        document.getElementById("cameraModal").style.display = "flex";
+      } catch (err) {
+        console.error("Camera error:", err);
+        showStatus("Camera access failed", "warning");
+      }
+    }
+
+    function closeCamera() {
+      if (cameraStream) {
+        cameraStream.getTracks().forEach(track => track.stop());
+        cameraStream = null;
+      }
+      document.getElementById("cameraModal").style.display = "none";
+    }
+
+    function capturePhoto() {
+      const video = document.getElementById("cameraVideo");
+      const canvas = document.getElementById("cameraCanvas");
+      const ctx = canvas.getContext("2d");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      ctx.drawImage(video, 0, 0);
+      const dataUrl = canvas.toDataURL("image/jpeg");
+      closeCamera();
+
+      const img = document.createElement("img");
+      img.src = dataUrl;
+      img.className = "image-preview";
+      const preview = document.getElementById("imagePreview");
+      preview.innerHTML = "";
+      preview.appendChild(img);
+
+      // Save for next query
+      lastImageData = dataUrl;
+      showStatus("✅ Photo captured. Now ask a question.", "info");
+    }
+
+    // === BUTTON HANDLERS ===
+    function sendMessage() {
+      const input = document.getElementById("messageInput");
+      const msg = input.value.trim();
+      if (!msg) return;
+      addMessage(msg, "user");
+      input.value = "";
+      conversationHistory.push({ type: "user_message", content: msg, timestamp: new Date() });
+
+      // Send text + image if available
+      processUserMessage(msg, lastImageData);
+
+      // Clear image after sending
+      lastImageData = null;
+      document.getElementById("imagePreview").innerHTML = "";
+    }
+
+    function toggleVoice() {
+      if (!recognition) {
+        showStatus("Voice not supported", "warning");
+        return;
+      }
+      const selectedLang = document.getElementById("languageSelect").value;
+      recognition.lang = selectedLang;
+
+      if (isRecording) {
+        recognition.stop();
+        isRecording = false;
+      } else {
+        recognition.start();
+        isRecording = true;
+        showStatus(`Listening (${selectedLang})...`, "info");
+      }
+      updateVoiceButton();
+    }
+
+    function setupButtonHandlers() {
+      document.getElementById("sendBtn").onclick = sendMessage;
+      document.getElementById("voiceBtn").onclick = toggleVoice;
+      document.getElementById("cameraBtn").onclick = openCamera;
+      document.getElementById("uploadBtn").onclick = () => document.getElementById("imageInput").click();
+      document.getElementById("imageInput").onchange = handleImageUpload;
+      document.getElementById("captureBtn").onclick = capturePhoto;
+      document.getElementById("closeBtn").onclick = closeCamera;
+      document.getElementById("messageInput").addEventListener("keypress", (e) => {
+        if (e.key === "Enter") sendMessage();
+      });
+    }
+
+    window.onload = () => { init(); setupButtonHandlers(); };
+  </script>
+</body>
+</html>
